@@ -30,6 +30,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from . import __version__
 from .background import MAX_BACKGROUND_BYTES, Background
 from .config import Settings
 from .media import AudioTrack, VideoTrack
@@ -101,7 +102,7 @@ def create_app(settings: Settings | None = None):
             for id in list(sessions):
                 cleanup.push_async_callback(remove, id)
 
-    app = FastAPI(title="openspline", version="0.1.1", lifespan=lifespan)
+    app = FastAPI(title="openspline", version=__version__, lifespan=lifespan)
     app.state.pool = pool
     app.state.sessions = sessions
     app.add_middleware(
