@@ -1,0 +1,58 @@
+name: Bug report
+description: Report a problem with the SDK, cloud service, or self-hosted runtime
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please include enough detail to reproduce the problem. GPU fields are optional for SDK or cloud-only reports.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: List the steps, commands, or code needed to see the problem.
+      placeholder: |
+        1. Install openspline
+        2. Run ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should have happened?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead? Include error messages if you have them.
+    validations:
+      required: true
+  - type: input
+    id: sdk-version
+    attributes:
+      label: SDK version
+      description: Python package, Node package, or server version, whichever applies.
+      placeholder: openspline 0.1.2
+    validations:
+      required: true
+  - type: input
+    id: operating-system
+    attributes:
+      label: Operating system
+      description: Include the version when you know it.
+      placeholder: Ubuntu 24.04, macOS 15, or Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: gpu
+    attributes:
+      label: GPU details
+      description: Optional. Include the GPU model, driver, and CUDA version only when the report depends on local GPU hardware.
+      placeholder: NVIDIA RTX 4090, driver 550.54, CUDA 12.6
+    validations:
+      required: false
