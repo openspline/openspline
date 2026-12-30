@@ -15,7 +15,7 @@
       },
       {
         "group": "Build an avatar",
-        "pages": ["sdk/python", "sdk/node", "guides/frontend", "guides/backgrounds"]
+        "pages": ["sdk/python", "sdk/node", "guides/frontend", "guides/backgrounds", "guides/idle"]
       },
       {
         "group": "Connect your agent",

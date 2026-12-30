@@ -35,4 +35,6 @@ await avatar.interrupt()  # when the user interrupts
 
 `send_audio()` defaults to mono PCM16. Use `encoding="pcm_f32le"` for Float32 or `encoding="mp3"` for MP3 chunks. `stream()` ends the turn and waits for playback. Call `await avatar.wait_for_viewer()` if your agent should wait until someone opens the player.
 
+Idle video starts on its own after the viewer is ready. See [Idle animation](/guides/idle).
+
 [Runnable Python example](https://github.com/openspline/openspline/blob/main/examples/python/universal.py) · [Configuration](/reference/configuration) · [Backgrounds](/guides/backgrounds)
