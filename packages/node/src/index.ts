@@ -50,6 +50,8 @@ export class AvatarSession {
   readonly id:string;viewerUrl:string;session:SessionDescriptor;
   private token:string;private ws?:WebSocket;private pending=new Map<string,{resolve:(value:any)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
   private callbacks=new Set<(event:any)=>void>();private heartbeat?:ReturnType<typeof setInterval>;private ready=false;private closed=false;private dirty=false;
+  private viewerFailure?:string;
+  private viewerWaiters=new Set<{resolve:()=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
   epoch=0;
   private endpoint:string;
   constructor(private client:Openspline,body:any){this.id=body.id;this.viewerUrl=body.viewer_url;this.token=body.publisher_token;this.session=publicDescriptor(body);this.endpoint=client.config.apiKey?body.url:client.url;
@@ -62,15 +64,15 @@ export class AvatarSession {
     const timer=setTimeout(()=>{rejectStart(new ConnectionError('Session preparation timed out','connection'));ws.close();},this.client.timeout);
     ws.on('message',raw=>{try{const event=JSON.parse(raw.toString());
       if(event.type==='session'&&this.client.config.apiKey){this.session=publicDescriptor(event.session);this.viewerUrl=this.session.viewer_url;resolveStart();return;}
-      this.epoch=Math.max(this.epoch,event.epoch??this.epoch);if(event.type==='viewer_ready'||event.viewer_ready)this.ready=true;if(event.type==='viewer_disconnected')this.ready=false;
+      this.epoch=Math.max(this.epoch,event.epoch??this.epoch);if(event.type==='viewer_ready'||event.viewer_ready)this.ready=true;if(event.type==='viewer_disconnected')this.ready=false;if(this.ready&&this.viewerFailure===undefined)this.settleViewerWaiters();
       const pending=this.pending.get(event.id);
       if(pending){clearTimeout(pending.timer);this.pending.delete(event.id);event.type==='error'?pending.reject(failure(event.code,event.message)):pending.resolve(event);}
       else if(event.type==='error'&&!event.id){const error=failure(event.code,event.message);this.rejectAll(error);rejectStart(error);}
       for(const cb of this.callbacks)cb(event);
-    }catch{const error=new ConnectionError('Invalid session message','connection');rejectStart(error);this.rejectAll(error);ws.close();}
+    }catch{const error=new ConnectionError('Invalid session message','connection');this.terminateViewerWaits(error.message);rejectStart(error);this.rejectAll(error);ws.close();}
     });
-    ws.on('close',()=>{const error=new ConnectionError('Session connection closed','connection');this.rejectAll(error);rejectStart(error);});
-    ws.on('error',()=>{const error=new ConnectionError('Session connection failed','connection');rejectStart(error);this.rejectAll(error);});
+    ws.on('close',()=>{const error=new ConnectionError('Session connection closed','connection');this.terminateViewerWaits(error.message);this.rejectAll(error);rejectStart(error);});
+    ws.on('error',()=>{const error=new ConnectionError('Session connection failed','connection');this.terminateViewerWaits(error.message);rejectStart(error);this.rejectAll(error);});
     ws.once('open',()=>{ws.send(JSON.stringify({token:this.token}));if(!this.client.config.apiKey)resolveStart();});
     try{await started;}finally{clearTimeout(timer);}
     this.heartbeat=setInterval(()=>void this.request('ping').catch(()=>{}),15000);this.heartbeat.unref();
@@ -82,7 +84,28 @@ export class AvatarSession {
     const id=crypto.randomUUID();
     return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{this.pending.delete(id);reject(new ConnectionError('Request timed out','connection'));},this.client.timeout);this.pending.set(id,{resolve,reject,timer});this.ws!.send(JSON.stringify({type,id,...data}));});
   }
-  async waitForViewer(timeout=this.client.config.viewerTimeout){if(this.ready)return;await new Promise<void>((resolve,reject)=>{const stop=this.on(event=>{if(event.type==='viewer_ready'||event.viewer_ready){clearTimeout(timer);stop();resolve();}});const timer=setTimeout(()=>{stop();reject(new ConnectionError('Playback destination did not connect','connection'));},timeout);});}
+  private settleViewerWaiters(message?:string){
+    for(const waiter of this.viewerWaiters){
+      clearTimeout(waiter.timer);
+      if(message!==undefined)waiter.reject(new ConnectionError(message,'connection'));else waiter.resolve();
+    }
+    this.viewerWaiters.clear();
+  }
+  private terminateViewerWaits(message:string){
+    if(this.viewerFailure!==undefined)return;
+    this.viewerFailure=message;this.ready=false;this.settleViewerWaiters(message);
+  }
+  async waitForViewer(timeout=this.client.config.viewerTimeout){
+    if(this.viewerFailure!==undefined)throw new ConnectionError(this.viewerFailure,'connection');
+    if(this.ready)return;
+    await new Promise<void>((resolve,reject)=>{
+      const waiter={resolve,reject,timer:setTimeout(()=>{
+        this.viewerWaiters.delete(waiter);
+        reject(new ConnectionError('Playback destination did not connect','connection'));
+      },timeout)};
+      this.viewerWaiters.add(waiter);
+    });
+  }
   async sendAudio(data:Uint8Array,format:AudioFormat={}){
     if(this.client.config.apiKey)await this.waitForViewer();
     const fmt={sample_rate:24000,channels:1,encoding:'pcm_s16le',...format};if(![8000,16000,22050,24000,32000,44100,48000].includes(fmt.sample_rate)||![1,2].includes(fmt.channels)||!['pcm_s16le','pcm_f32le','mp3'].includes(fmt.encoding))throw new ConfigurationError('Invalid audio format','configuration');const size=fmt.encoding==='mp3'?16384:Math.floor(fmt.sample_rate*fmt.channels*(fmt.encoding==='pcm_f32le'?4:2)/10);
@@ -96,7 +119,7 @@ export class AvatarSession {
   async viewer(){this.session=publicDescriptor(await this.control('/viewer',{method:'POST'}));this.viewerUrl=this.session.viewer_url;return this.session;}
   async attachLiveKit(options:{url:string;token:string;sender_identity:string}){return this.control('/livekit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(options)});}
   async close(){
-    if(this.closed)return;this.closed=true;clearInterval(this.heartbeat);
+    if(this.closed)return;this.closed=true;this.terminateViewerWaits('Session closed');clearInterval(this.heartbeat);
     let failure:unknown;
     try{await this.control('',{method:'DELETE'});}catch(error){failure=error;}
     try{if(this.client.config.apiKey){await this.client.request(`/v1/sessions/${this.id}`,{method:'DELETE',headers:{Authorization:`Bearer ${this.client.config.apiKey}`}});failure=undefined;}}
