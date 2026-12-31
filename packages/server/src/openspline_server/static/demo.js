@@ -18,7 +18,14 @@ const gpuReady=fetch('/readyz').then(r=>r.json()).then(data=>{
 $('portrait').onchange=()=>{const file=$('portrait').files[0];if(!file)return;if(previewURL)URL.revokeObjectURL(previewURL);previewURL=URL.createObjectURL(file);$('portrait-preview').src=previewURL;$('portrait-preview').hidden=false;$('empty').hidden=true;};
 $('source').onchange=()=>{$('audio-label').hidden=$('source').value!=='file';};
 function clearDownload(){if(downloadURL)URL.revokeObjectURL(downloadURL);downloadURL=null;$('download').hidden=true;$('download').removeAttribute('href');}
-async function request(path,init={}){const r=await fetch(path,init);if(!r.ok)throw new Error((await r.json()).error?.message??r.statusText);return r.status===204?null:r.json();}
+async function request(path,init={}){
+ const r=await fetch(path,init);
+ if(!r.ok){
+  const detail=await r.json().catch(()=>null);
+  throw Object.assign(new Error(detail?.error?.message??r.statusText),{status:r.status});
+ }
+ return r.status===204?null:r.json();
+}
 let sequence=0;const pending=new Map();function send(type,body={}){const id=String(++sequence);return new Promise((resolve,reject)=>{pending.set(id,{resolve,reject});ws.send(JSON.stringify({type,id,...body}));});}
 function connect(path,token,apiKey,agentId){return new Promise((resolve,reject)=>{
  const socket=ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}${path}`);

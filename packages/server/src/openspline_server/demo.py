@@ -354,7 +354,7 @@ async def run_demo(ws: WebSocket, session, provider, remove):
                                         part.inline_data.data, int(match[1]) if match else 24000
                                     )
                             if content.turn_complete:
-                                await session.end_turn()
+                                await avatar_operation(session.end_turn())
 
                 try:
                     await run_duplex(receive(), microphone(send))

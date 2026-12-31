@@ -140,20 +140,29 @@ test('WebSocket recovers the same session and discards old audio and frames', as
   assert.deepEqual(states, ['connecting', 'ready', 'reconnecting', 'ready']);
 });
 
-test('WebSocket refreshes rejected viewer credentials once and reports a closed session', async t => {
+test('WebSocket retries temporary refresh failures and reports a closed session', async t => {
   const refreshes = [];
   const {connection, errors} = setup(t, {...session, transport: 'websocket'}, async descriptor => {
     refreshes.push(descriptor.id);
+    if (refreshes.length === 1) throw new TypeError('Network unavailable');
+    if (refreshes.length === 2) throw Object.assign(new Error('Service unavailable'), {status: 503});
     return {token: 'renewed'};
   });
   const {sockets} = mockSockets(t);
   await connection.connect();
   sockets[0].open();
   sockets[0].disconnect(4401);
-  t.mock.timers.tick(500);
+  for (const delay of [500, 1000]) {
+    t.mock.timers.tick(delay);
+    await flush();
+    assert.equal(connection.state, 'reconnecting');
+    assert.equal(sockets.length, 1);
+    assert.deepEqual(errors, []);
+  }
+  t.mock.timers.tick(2000);
   await flush();
   await readySocket(sockets[1], 1);
-  assert.deepEqual(refreshes, [session.id]);
+  assert.deepEqual(refreshes, [session.id, session.id, session.id]);
   assert.deepEqual(sockets[1].sent[0], {token: 'renewed'});
 
   sockets[1].disconnect(4404);
@@ -161,6 +170,34 @@ test('WebSocket refreshes rejected viewer credentials once and reports a closed 
   assert.equal(connection.state, 'error');
   assert.match(errors[0], /Start a new session/);
   assert.equal(sockets.length, 2);
+});
+
+for (const status of [401, 403, 404]) {
+  test(`viewer refresh stops on HTTP ${status}`, async t => {
+    let refreshes = 0;
+    const {connection, errors} = setup(t, {...session, expires_at: 1}, async () => {
+      refreshes++;
+      throw Object.assign(new Error('Refresh rejected'), {status});
+    });
+    const fetch = t.mock.method(globalThis, 'fetch');
+    const message = status === 404 ? /Start a new session/ : /Request a new viewer link/;
+    await assert.rejects(connection.connect(), message);
+    t.mock.timers.tick(60000);
+    assert.equal(connection.state, 'error');
+    assert.equal(refreshes, 1);
+    assert.match(errors[0], message);
+    assert.equal(fetch.mock.callCount(), 0);
+  });
+}
+
+test('invalid refreshed credentials stop recovery immediately', async t => {
+  const {connection, errors} = setup(t, {...session, expires_at: 1}, async () => ({token: ' '}));
+  const fetch = t.mock.method(globalThis, 'fetch');
+  await assert.rejects(connection.connect(), /refreshed viewer credentials are invalid/);
+  t.mock.timers.tick(60000);
+  assert.equal(connection.state, 'error');
+  assert.equal(errors.length, 1);
+  assert.equal(fetch.mock.callCount(), 0);
 });
 
 test('WebRTC replaces a failed peer and ignores a short disconnected state', async t => {

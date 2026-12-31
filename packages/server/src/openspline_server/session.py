@@ -19,6 +19,11 @@ from .media import Segment, Timeline
 IDLE_NOISE_AMPLITUDE = 1e-5
 
 
+class TurnInterrupted(RuntimeError):
+    def __init__(self):
+        super().__init__("Turn interrupted")
+
+
 @dataclass
 class Input:
     kind: str
@@ -148,7 +153,7 @@ class Session:
         while not self.input.empty():
             item = self.input.get_nowait()
             if item.future and not item.future.done():
-                item.future.set_exception(RuntimeError("Turn interrupted"))
+                item.future.set_exception(TurnInterrupted())
         self.converter = None
         self.format = None
         self.pending = np.empty(0, dtype=np.int16)
@@ -258,7 +263,7 @@ class Session:
                     continue
                 if item.epoch != self.epoch:
                     if item.future and not item.future.done():
-                        item.future.set_exception(RuntimeError("Turn interrupted"))
+                        item.future.set_exception(TurnInterrupted())
                     continue
                 try:
                     if item.kind == "audio":
@@ -279,7 +284,7 @@ class Session:
                         await self._append(tail, item.epoch, final=True)
                         if item.epoch != self.epoch:
                             if item.future and not item.future.done():
-                                item.future.set_exception(RuntimeError("Turn interrupted"))
+                                item.future.set_exception(TurnInterrupted())
                             continue
                         self.converter = None
                         self.format = None

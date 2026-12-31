@@ -10,6 +10,7 @@ import pytest
 from fastapi import WebSocketDisconnect
 from openspline_server.demo import OpenAIDemoEvents, run_demo, run_duplex
 from openspline_server.provider_errors import connection_failure, log_connection_failure
+from openspline_server.session import TurnInterrupted
 from websockets.datastructures import Headers
 from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.frames import Close
@@ -233,6 +234,7 @@ async def test_demo_provider_warning_is_delivered_without_teardown_then_disconne
 ):
     source, sent, inbound = asyncio.Queue(), asyncio.Queue(), asyncio.Queue()
     session = make_session()
+    session.end_turn.side_effect = [TurnInterrupted(), None]
 
     class Connection:
         session = NS(update=AsyncMock())
@@ -285,6 +287,14 @@ async def test_demo_provider_warning_is_delivered_without_teardown_then_disconne
         await source.put(audio())
         assert (await asyncio.wait_for(sent.get(), 1))["type"] == "provider_status"
         session.push.assert_awaited_once()
+        await source.put(NS(type="response.output_audio.done"))
+        await source.put(audio())
+        await source.put(NS(type="response.output_audio.done"))
+        await source.put(server_error())
+        assert (await asyncio.wait_for(sent.get(), 1))["type"] == "warning"
+        assert session.push.await_count == session.end_turn.await_count == 2
+        remove.assert_not_called()
+        assert session.publisher_connected
         await inbound.put(None)
         await asyncio.wait_for(task, 1)
         remove.assert_awaited_once_with(session.id)

@@ -9,6 +9,7 @@ export class AvatarConnection extends EventTarget {
     attempt;
     retryTimer;
     retries = 0;
+    needsRefresh = false;
     refreshed = false;
     credentials;
     socketPlayback;
@@ -35,11 +36,12 @@ export class AvatarConnection extends EventTarget {
         if (this.attempt || this.retryTimer !== undefined)
             return;
         this.retries = 0;
+        this.needsRefresh = false;
         this.refreshed = false;
         this.credentials = { token: this.session.token, expires_at: this.session.expires_at };
         await this.start(false);
     }
-    async start(reconnecting, refresh = false) {
+    async start(reconnecting) {
         const attempt = this.attempt = new AbortController();
         const { signal } = attempt;
         const timeout = setTimeout(() => this.fail(attempt, new PlaybackError('Avatar playback connection timed out.', 'transient')), 30000);
@@ -57,19 +59,33 @@ export class AvatarConnection extends EventTarget {
             if (signal.aborted)
                 return;
             const { expires_at } = this.credentials;
-            if (refresh || (expires_at !== undefined && expires_at <= Date.now() / 1000)) {
+            if (expires_at !== undefined && expires_at <= Date.now() / 1000)
+                this.needsRefresh = true;
+            if (this.needsRefresh) {
                 if (!this.refreshViewer || this.refreshed)
                     throw responseError(401);
-                this.refreshed = true;
                 const descriptor = { ...this.session, ...this.credentials };
-                const { token, expires_at: expiry } = await this.refreshViewer(descriptor, signal).catch(() => {
-                    throw new PlaybackError('Could not renew viewer access. Request a new viewer link.', 'credentials');
-                });
+                let credentials;
+                try {
+                    credentials = await this.refreshViewer(descriptor, signal);
+                }
+                catch (error) {
+                    if (error && typeof error === 'object' && 'status' in error && typeof error.status === 'number') {
+                        const failure = responseError(error.status);
+                        throw failure.kind === 'credentials' ? new PlaybackError(failure.message, 'terminal') : failure;
+                    }
+                    throw new PlaybackError('Temporarily unable to refresh viewer access.', 'transient');
+                }
                 if (signal.aborted)
                     return;
-                if (!token || (expiry !== undefined && expiry <= Date.now() / 1000))
-                    throw responseError(401);
+                const { token, expires_at: expiry } = credentials ?? {};
+                if (typeof token !== 'string' || !token.trim() ||
+                    (expiry !== undefined && (!Number.isFinite(expiry) || expiry <= Date.now() / 1000))) {
+                    throw new PlaybackError('The refreshed viewer credentials are invalid. Request a new viewer link.', 'terminal');
+                }
                 this.credentials = { token, expires_at: expiry };
+                this.needsRefresh = false;
+                this.refreshed = true;
             }
             const session = { ...this.session, ...this.credentials };
             if (session.transport === 'websocket') {
@@ -109,10 +125,12 @@ export class AvatarConnection extends EventTarget {
             return;
         this.stopAttempt();
         const refresh = error.kind === 'credentials' && !!this.refreshViewer && !this.refreshed;
+        if (refresh)
+            this.needsRefresh = true;
         if ((error.kind === 'transient' || refresh) && this.retries < retryDelays.length) {
             this.retryTimer = setTimeout(() => {
                 this.retryTimer = undefined;
-                void this.start(true, refresh);
+                void this.start(true);
             }, retryDelays[this.retries++]);
             this.status('reconnecting');
         }
