@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a reproducible problem with OpenSpline.
+labels: [bug]
+body:
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: List the steps from setup to failure. Include the command or smallest code example that reproduces the problem.
+      placeholder: |
+        1. Set up OpenSpline with ...
+        2. Run ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include any relevant error messages or logs with API keys and tokens removed.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SDK and version
+      description: List the affected SDK package and version, or enter Cloud dashboard if you did not use an SDK.
+      placeholder: "Example: openspline 0.1.2"
+    validations:
+      required: true
+  - type: input
+    id: operating-system
+    attributes:
+      label: Operating system and version
+      description: Use the OS where you saw the issue. For the Cloud dashboard, include your browser version if relevant.
+      placeholder: "Example: Ubuntu 24.04"
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and driver details
+      description: For self-hosted GPU issues, include the GPU model, VRAM, driver, and CUDA version if applicable.
+    validations:
+      required: false
