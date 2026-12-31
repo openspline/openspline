@@ -295,6 +295,10 @@ The demo switches quality automatically for a single worker. For SDK sessions or
 
 Set `OPENSPLINE_HOST`, `OPENSPLINE_PORT`, `OPENSPLINE_PUBLIC_URL`, and provider credentials in the installed `.env`. Use HTTPS for remote microphone access. WebRTC playback additionally needs reachable UDP ports or TURN configured in `ice_servers`. API reference: **http://localhost:7860/docs**. Health: `/readyz`; metrics: `/metrics`.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the CPU-only test backend, and how to open a pull request.
+
 <details>
 <summary>Development and validation</summary>
 
