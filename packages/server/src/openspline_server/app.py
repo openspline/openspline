@@ -416,12 +416,36 @@ def create_app(settings: Settings | None = None):
             RTCConfiguration(iceServers=[RTCIceServer(**x) for x in settings.ice_servers])
         )
         s.pc = pc
-        pc.addTrack(AudioTrack(s.timeline))
+        # RTP timestamps restart at zero on the new peer.
+        s.timeline.origin = None
+        pc.addTrack(AudioTrack(s.timeline, ready=s.viewer_ready))
         pc.addTrack(VideoTrack(s.timeline))
+        last_activity = time.monotonic()
+        closing = False
+        receives_pings = False
+
+        async def disconnect():
+            nonlocal closing
+            if closing or s.pc is not pc:
+                return
+            closing = True
+            if clock_task is not asyncio.current_task():
+                clock_task.cancel()
+            s.channel = None
+            try:
+                await s.viewer_disconnected()
+                if pc.connectionState != "closed":
+                    await pc.close()
+            finally:
+                s.pc = None
 
         async def clock():
-            while pc.connectionState not in {"closed", "failed"}:
+            while not closing and pc.connectionState not in {"closed", "failed"}:
                 await asyncio.sleep(0.1)
+                channel_open = s.channel and s.channel.readyState == "open"
+                if (receives_pings or not channel_open) and time.monotonic() - last_activity > 35:
+                    await disconnect()
+                    return
                 if s.channel and s.channel.readyState == "open":
                     s.channel.send(
                         json.dumps({"type": "clock", "epoch": s.epoch, "samples": s.timeline.sent})
@@ -431,20 +455,31 @@ def create_app(settings: Settings | None = None):
 
         @pc.on("datachannel")
         def channel(ch):
-            if s.channel:
+            if closing or s.channel:
                 return
             s.channel = ch
 
+            @ch.on("close")
+            async def channel_closed():
+                await disconnect()
+
             @ch.on("message")
             def message(raw):
+                nonlocal last_activity, receives_pings
+                if closing or s.closed:
+                    return
                 try:
                     event = json.loads(raw)
+                    if not isinstance(event, dict):
+                        return
+                    last_activity = time.monotonic()
                     if event.get("type") == "ready":
                         s.viewer_ready.set()
                         s.emit({"type": "viewer_ready"})
                     elif event.get("type") == "played":
                         s.playback(event["samples"], event["epoch"])
                     elif event.get("type") == "ping":
+                        receives_pings = True
                         s.touch()
                 except (ValueError, KeyError, TypeError):
                     pass
@@ -452,23 +487,14 @@ def create_app(settings: Settings | None = None):
         @pc.on("connectionstatechange")
         async def state():
             if pc.connectionState in {"failed", "closed"}:
-                s.viewer_ready.clear()
-                clock_task.cancel()
-                if s.pc is pc:
-                    s.pc = None
-                    s.channel = None
-                if pc.connectionState != "closed":
-                    await pc.close()
-                if not s.closed:
-                    s.emit({"type": "viewer_disconnected"})
+                await disconnect()
 
         try:
             await pc.setRemoteDescription(RTCSessionDescription(sdp=body["sdp"], type="offer"))
             await pc.setLocalDescription(await pc.createAnswer())
             return {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type}
-        except Exception:
-            await pc.close()
-            s.pc = None
+        except (Exception, asyncio.CancelledError):
+            await disconnect()
             raise
 
     @app.websocket("/v1/sessions/{id}/playback")
@@ -497,7 +523,7 @@ def create_app(settings: Settings | None = None):
             sink = s.socket_sink = SocketPlayback(s, ws)
             sender = asyncio.create_task(sink.send())
             while not s.closed:
-                event = await asyncio.wait_for(ws.receive_json(), 60)
+                event = await asyncio.wait_for(ws.receive_json(), 35)
                 if not isinstance(event, dict):
                     raise ValueError("Expected a playback event")
                 s.touch()
@@ -514,6 +540,8 @@ def create_app(settings: Settings | None = None):
                         s.playback(samples, event.get("epoch"))
                 elif event.get("type") == "idle_played":
                     sink.acknowledge_idle(event.get("sequence"), event.get("epoch"))
+                elif event.get("type") == "ping":
+                    sink.emit({"type": "pong"})
                 elif event.get("type") == "playback_stats" and event.get("epoch") == s.epoch:
                     buffer_ms, underruns = event.get("buffer_ms"), event.get("underruns")
                     if type(buffer_ms) is int and type(underruns) is int:
@@ -523,7 +551,13 @@ def create_app(settings: Settings | None = None):
                         )
         except (WebSocketDisconnect, RuntimeError):
             pass
-        except (HTTPException, ValueError, TypeError, asyncio.TimeoutError):
+        except HTTPException:
+            with contextlib.suppress(RuntimeError):
+                await ws.close(code=4404, reason="Avatar session ended")
+        except asyncio.TimeoutError:
+            with contextlib.suppress(RuntimeError):
+                await ws.close(code=1011, reason="Playback timed out")
+        except (ValueError, TypeError):
             with contextlib.suppress(RuntimeError):
                 await ws.close(code=4400, reason="Invalid or inactive playback connection")
         finally:
@@ -533,9 +567,7 @@ def create_app(settings: Settings | None = None):
                     await sender
             if sink and s.socket_sink is sink:
                 s.socket_sink = None
-                s.viewer_ready.clear()
-                if not s.closed:
-                    s.emit({"type": "viewer_disconnected"})
+                await s.viewer_disconnected()
 
     @app.websocket("/v1/sessions/{id}/audio")
     async def audio(ws: WebSocket, id: str):

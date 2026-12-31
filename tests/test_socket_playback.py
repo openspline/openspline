@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from openspline_server.app import create_app
 from openspline_server.config import Settings
 from openspline_server.media import Segment, Timeline
+from openspline_server.session import Session
 from openspline_server.socket_playback import PLAYBACK_WINDOW_SAMPLES, SocketPlayback
 from PIL import Image
 from starlette.websockets import WebSocketDisconnect
@@ -21,6 +22,44 @@ def portrait():
     data = io.BytesIO()
     Image.new("RGB", (64, 64), "blue").save(data, format="PNG")
     return data.getvalue()
+
+
+def test_reconnected_socket_discards_old_playback_and_reuses_session(tmp_path):
+    image = tmp_path / "portrait.png"
+    image.write_bytes(portrait())
+    settings = Settings(backend="test", runtime_dir=str(tmp_path))
+    app = create_app(settings)
+    session = Session("active", SimpleNamespace(info={"cache_samples": 32}), image, settings)
+    app.state.sessions[session.id] = session
+    client = TestClient(app)
+    playback = f"/v1/sessions/{session.id}/playback"
+
+    # Simulate an outstanding full window whose acknowledgments were lost.
+    session.timeline.sent = session.timeline.submitted = PLAYBACK_WINDOW_SAMPLES
+    with client.websocket_connect(playback) as ws:
+        ws.send_json({"token": session.viewer_token})
+        assert ws.receive_json()["epoch"] == 0
+        ws.send_json({"type": "ready"})
+        assert ws.receive_json()["type"] == "playback_ready"
+
+    assert not session.viewer_ready.is_set()
+    assert session.timeline.sent == session.timeline.submitted == 0
+    assert session.epoch == 1
+    with client.websocket_connect(playback) as ws:
+        ws.send_json({"token": session.viewer_token})
+        connected = ws.receive_json()
+        assert connected["epoch"] == 1 and connected["heartbeat"]
+        ws.send_json({"type": "ready"})
+        assert ws.receive_json()["type"] == "playback_ready"
+        assert ws.receive_json()["type"] == "viewer_ready"
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json()["type"] == "pong"
+
+    session.closed = True
+    with client.websocket_connect(playback) as ws:
+        with pytest.raises(WebSocketDisconnect) as error:
+            ws.receive_json()
+        assert error.value.code == 4404
 
 
 @pytest.mark.parametrize(

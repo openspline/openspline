@@ -63,7 +63,10 @@ $('setup').onsubmit=async e=>{e.preventDefault();$('start').disabled=true;$('qua
  const playbackReady=waitForPlayback($('avatar'),{signal:playbackAbort.signal,onBlocked:()=>{$('status').textContent='Click Enable playback on the avatar to continue.';}});playbackReady.catch(()=>{});
  const activeAvatar=$('avatar'),activeSession=session;
  activeAvatar.addEventListener('avatarerror',e=>{if(session!==activeSession||$('avatar')!==activeAvatar)return;playbackError=e.detail instanceof Error?e.detail:new Error(String(e.detail));$('status').textContent=playbackError.message;void stop(false);},{once:true});
- $('avatar').session={id:session.id,url:location.origin,token:session.token,transport:'websocket'};$('avatar').hidden=false;$('empty').hidden=true;$('portrait-preview').hidden=true;$('stop').hidden=false;
+ activeAvatar.refreshViewer=(_descriptor,signal)=>request(`/v1/sessions/${activeSession.id}/viewer`,{
+   method:'POST',headers:{Authorization:`Bearer ${activeSession.publisher_token}`},signal
+ });
+ activeAvatar.session={id:session.id,url:location.origin,token:session.token,expires_at:session.expires_at,transport:'websocket'};activeAvatar.hidden=false;$('empty').hidden=true;$('portrait-preview').hidden=true;$('stop').hidden=false;
  await connect(`/v1/sessions/${session.id}/${source==='file'?'audio':'demo/'+source}`,session.publisher_token,apiKey,agentId);
  await playbackReady;
  if(source==='file'){

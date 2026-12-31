@@ -159,6 +159,15 @@ class Session:
         # here causes a visible jump whenever the user interrupts.
         self.emit({"type": "interrupted"})
 
+    async def viewer_disconnected(self):
+        if self.closed:
+            return
+        was_ready = self.viewer_ready.is_set()
+        self.viewer_ready.clear()
+        if was_ready:
+            await self.interrupt()
+        self.emit({"type": "viewer_disconnected"})
+
     def _downsample(self, audio):
         if not len(audio):
             return np.empty(0, dtype=np.float32)

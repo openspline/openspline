@@ -43,7 +43,7 @@ class SocketPlayback:
     async def send(self):
         s = self.session
         await self.websocket.send_json(
-            {"type": "connected", "epoch": s.epoch, "frame_content": s.frame_content}
+            {"type": "connected", "epoch": s.epoch, "frame_content": s.frame_content, "heartbeat": True}
         )
         while not self.closed and not s.closed:
             while not self.events.empty():
@@ -107,4 +107,4 @@ class SocketPlayback:
     async def close(self):
         self.closed = True
         with contextlib.suppress(RuntimeError, WebSocketDisconnect, OSError):
-            await self.websocket.close()
+            await self.websocket.close(code=4404 if self.session.closed else 1000)
