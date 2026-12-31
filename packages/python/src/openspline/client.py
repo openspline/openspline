@@ -82,6 +82,8 @@ class AvatarSession:
         self.callbacks = []
         self.epoch = 0
         self.viewer_ready = asyncio.Event()
+        self._viewer_terminal = asyncio.Event()
+        self._viewer_failure = None
         self.reader = None
         self.heartbeat = None
         self._dirty = False
@@ -212,6 +214,7 @@ class AvatarSession:
         except Exception as exc:
             failure = ConnectionError(str(exc), "connection")
         finally:
+            self._terminate_viewer_waits(str(failure))
             for future in self.pending.values():
                 if not future.done():
                     future.set_exception(failure)
@@ -237,11 +240,33 @@ class AvatarSession:
         finally:
             self.pending.pop(id, None)
 
+    def _terminate_viewer_waits(self, message):
+        if not self._viewer_terminal.is_set():
+            self._viewer_failure = message
+            self.viewer_ready.clear()
+            self._viewer_terminal.set()
+
     async def wait_for_viewer(self, timeout=None):
-        await asyncio.wait_for(
-            self.viewer_ready.wait(),
-            self.client.config.viewer_timeout if timeout is None else timeout,
-        )
+        if self._viewer_terminal.is_set():
+            raise ConnectionError(self._viewer_failure, "connection")
+        if self.viewer_ready.is_set():
+            return
+        ready = asyncio.create_task(self.viewer_ready.wait())
+        terminal = asyncio.create_task(self._viewer_terminal.wait())
+        try:
+            done, _ = await asyncio.wait(
+                (ready, terminal),
+                timeout=self.client.config.viewer_timeout if timeout is None else timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if self._viewer_terminal.is_set():
+                raise ConnectionError(self._viewer_failure, "connection")
+            if ready not in done:
+                raise asyncio.TimeoutError()
+        finally:
+            for task in (ready, terminal):
+                task.cancel()
+            await asyncio.gather(ready, terminal, return_exceptions=True)
 
     async def send_audio(self, data, *, sample_rate=24000, channels=1, encoding="pcm_s16le"):
         if self.client.config.api_key:
@@ -339,6 +364,7 @@ class AvatarSession:
         if self._closed:
             return
         self._closed = True
+        self._terminate_viewer_waits("Session closed")
         if self._media:
             await self._media.close()
         if self.heartbeat:
