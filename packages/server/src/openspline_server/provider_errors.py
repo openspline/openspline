@@ -8,6 +8,8 @@ import traceback
 
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidProxy, ProxyError
 
+from .session import TurnInterrupted
+
 logger = logging.getLogger(__name__)
 PROVIDER_NAMES = {
     "openai": "OpenAI Realtime",
@@ -23,6 +25,9 @@ class AvatarProcessingError(Exception):
 async def avatar_operation(awaitable):
     try:
         return await awaitable
+    except TurnInterrupted:
+        # Playback loss can discard an in-progress turn while the conversation stays open.
+        return None
     except Exception as exc:
         raise AvatarProcessingError() from exc
 

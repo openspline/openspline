@@ -37,3 +37,13 @@ document.querySelector("openspline-avatar").session = session;
 ```
 
 Both players handle connection and autoplay permission. For the server's WebSocket transport, pass `{ ...session, transport: "websocket" }`; otherwise they use WebRTC. The built in `avatar.viewer_url` is the fastest way to watch a session.
+
+## Recover playback
+
+The players retry temporary network failures against the same avatar session with bounded exponential backoff. The browser SDK and custom element emit `statechange` with `reconnecting` during recovery. React exposes the same state through `useAvatar().state` and the `onStateChange` prop. Queued speech from the disconnected viewer is discarded. Subsequent turns resume once playback is ready again.
+
+To renew expired viewer credentials, provide a `refreshViewer(session, signal)` function that returns `{ token, expires_at }` for that session. Set the property on the custom element before assigning `session`, pass it as a prop to `Avatar`, or pass it as the second argument to `useAvatar`. If you construct an `AvatarConnection` directly, pass it as the third constructor argument.
+
+The callback can request a new viewer descriptor from your application backend. The backend can call `POST /v1/sessions/{id}/viewer` with the publisher token after checking the user's access. Keep that token on the backend. An expired token without a refresh callback requires a new viewer link. A closed session requires a new session.
+
+If the refresh request fails with an HTTP response, reject with an error whose `status` is the numeric HTTP status. Playback retries network errors and temporary HTTP failures within the same backoff budget. Access denial, a closed session, and invalid returned credentials stop recovery and show an error.

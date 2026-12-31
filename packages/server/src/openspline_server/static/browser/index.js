@@ -1,128 +1,346 @@
+import { PlaybackError, responseError } from './playback-error.js';
 import { SocketPlayback } from './socket.js';
+const retryDelays = [500, 1000, 2000, 4000, 8000, 8000, 8000, 8000];
 export class AvatarConnection extends EventTarget {
     session;
     video;
-    pc;
-    channel;
-    timers = new Set();
-    heartbeat;
-    statsTimer;
-    generation = 0;
-    epoch = 0;
-    lastSamples = -1;
-    playoutDelay = 150;
-    stream;
-    aborted = false;
+    refreshViewer;
     state = 'idle';
+    attempt;
+    retryTimer;
+    retries = 0;
+    needsRefresh = false;
+    refreshed = false;
+    credentials;
     socketPlayback;
-    constructor(session, video) {
+    channel;
+    lastSamples = -1;
+    readySent = false;
+    constructor(session, video, refreshViewer) {
         super();
         this.session = session;
         this.video = video;
+        this.refreshViewer = refreshViewer;
+        this.credentials = { token: session.token, expires_at: session.expires_at };
     }
-    status(state) { this.state = state; this.dispatchEvent(new CustomEvent('statechange', { detail: state })); }
+    status(state) {
+        if (state === this.state && state !== 'reconnecting')
+            return;
+        this.state = state;
+        this.emit('statechange', state);
+    }
+    emit(type, detail) {
+        this.dispatchEvent(new CustomEvent(type, { detail }));
+    }
     async connect() {
-        this.aborted = false;
-        this.status('connecting');
-        const generation = ++this.generation;
-        if (this.session.transport === 'websocket') {
-            const playback = this.socketPlayback = new SocketPlayback(this.session, this.video);
-            playback.addEventListener('statechange', e => this.status(e.detail));
-            playback.addEventListener('error', e => { this.status('error'); this.dispatchEvent(new CustomEvent('error', { detail: e.detail })); });
-            for (const type of ['autoplayblocked', 'turnend', 'event', 'media'])
-                playback.addEventListener(type, e => this.dispatchEvent(new CustomEvent(type, { detail: e.detail })));
-            await playback.connect();
+        if (this.attempt || this.retryTimer !== undefined)
             return;
+        this.retries = 0;
+        this.needsRefresh = false;
+        this.refreshed = false;
+        this.credentials = { token: this.session.token, expires_at: this.session.expires_at };
+        await this.start(false);
+    }
+    async start(reconnecting) {
+        const attempt = this.attempt = new AbortController();
+        const { signal } = attempt;
+        const timeout = setTimeout(() => this.fail(attempt, new PlaybackError('Avatar playback connection timed out.', 'transient')), 30000);
+        signal.addEventListener('abort', () => clearTimeout(timeout), { once: true });
+        const connected = () => {
+            if (signal.aborted)
+                return;
+            clearTimeout(timeout);
+            this.retries = 0;
+            this.refreshed = false;
+        };
+        try {
+            if (!reconnecting)
+                this.status('connecting');
+            if (signal.aborted)
+                return;
+            const { expires_at } = this.credentials;
+            if (expires_at !== undefined && expires_at <= Date.now() / 1000)
+                this.needsRefresh = true;
+            if (this.needsRefresh) {
+                if (!this.refreshViewer || this.refreshed)
+                    throw responseError(401);
+                const descriptor = { ...this.session, ...this.credentials };
+                let credentials;
+                try {
+                    credentials = await this.refreshViewer(descriptor, signal);
+                }
+                catch (error) {
+                    if (error && typeof error === 'object' && 'status' in error && typeof error.status === 'number') {
+                        const failure = responseError(error.status);
+                        throw failure.kind === 'credentials' ? new PlaybackError(failure.message, 'terminal') : failure;
+                    }
+                    throw new PlaybackError('Temporarily unable to refresh viewer access.', 'transient');
+                }
+                if (signal.aborted)
+                    return;
+                const { token, expires_at: expiry } = credentials ?? {};
+                if (typeof token !== 'string' || !token.trim() ||
+                    (expiry !== undefined && (!Number.isFinite(expiry) || expiry <= Date.now() / 1000))) {
+                    throw new PlaybackError('The refreshed viewer credentials are invalid. Request a new viewer link.', 'terminal');
+                }
+                this.credentials = { token, expires_at: expiry };
+                this.needsRefresh = false;
+                this.refreshed = true;
+            }
+            const session = { ...this.session, ...this.credentials };
+            if (session.transport === 'websocket') {
+                const playback = this.socketPlayback = new SocketPlayback(session, this.video);
+                signal.addEventListener('abort', () => playback.close(), { once: true });
+                playback.addEventListener('connected', connected);
+                playback.addEventListener('statechange', e => {
+                    if (!signal.aborted)
+                        this.status(e.detail);
+                });
+                playback.addEventListener('error', e => this.fail(attempt, e.detail));
+                for (const type of ['autoplayblocked', 'turnend', 'event', 'media']) {
+                    playback.addEventListener(type, e => {
+                        if (!signal.aborted)
+                            this.emit(type, e.detail);
+                    });
+                }
+                await playback.connect();
+            }
+            else {
+                await this.connectPeer(session, signal, connected, error => this.fail(attempt, error));
+            }
         }
-        const ice = await fetch(`${this.session.url}/v1/sessions/${this.session.id}/ice`, { headers: { Authorization: `Bearer ${this.session.token}` } });
-        if (!ice.ok)
-            throw new Error('Playback credentials expired or session unavailable');
-        const config = await ice.json();
-        if (this.aborted || generation !== this.generation)
+        catch (error) {
+            if (signal.aborted)
+                return;
+            const failure = error instanceof PlaybackError
+                ? error
+                : new PlaybackError('Unable to connect to avatar playback.', 'transient');
+            this.fail(attempt, failure);
+            if (!reconnecting && this.state === 'error')
+                throw failure;
+        }
+    }
+    fail(attempt, error) {
+        if (this.attempt !== attempt)
             return;
-        const pc = this.pc = new RTCPeerConnection(config);
-        this.stream = new MediaStream();
-        this.video.srcObject = this.stream;
+        this.stopAttempt();
+        const refresh = error.kind === 'credentials' && !!this.refreshViewer && !this.refreshed;
+        if (refresh)
+            this.needsRefresh = true;
+        if ((error.kind === 'transient' || refresh) && this.retries < retryDelays.length) {
+            this.retryTimer = setTimeout(() => {
+                this.retryTimer = undefined;
+                void this.start(true);
+            }, retryDelays[this.retries++]);
+            this.status('reconnecting');
+        }
+        else {
+            const message = error.kind === 'transient'
+                ? 'Could not reconnect to avatar playback. Check your connection and reopen the viewer or start a new session.'
+                : error.message;
+            this.status('error');
+            if (this.state === 'error')
+                this.emit('error', message);
+        }
+    }
+    async connectPeer(session, signal, connected, fail) {
+        const url = `${session.url}/v1/sessions/${session.id}`;
+        const headers = { Authorization: `Bearer ${session.token}` };
+        const ice = await fetch(`${url}/ice`, { headers, signal });
+        if (!ice.ok)
+            throw responseError(ice.status);
+        const config = await ice.json();
+        if (signal.aborted)
+            return;
+        const pc = new RTCPeerConnection(config);
+        const stream = new MediaStream();
+        const acknowledgments = new Set();
+        let epoch = 0;
+        let playoutDelay = 150;
+        let disconnectTimer;
+        let muteTimer;
+        let mutedBeforeInterrupt = this.video.muted;
+        let heartbeat;
+        let stats;
+        const clearAcknowledgments = () => {
+            for (const timer of acknowledgments)
+                clearTimeout(timer);
+            acknowledgments.clear();
+        };
+        signal.addEventListener('abort', () => {
+            clearTimeout(disconnectTimer);
+            clearTimeout(muteTimer);
+            if (muteTimer !== undefined)
+                this.video.muted = mutedBeforeInterrupt;
+            clearAcknowledgments();
+            clearInterval(heartbeat);
+            clearInterval(stats);
+            pc.close();
+            stream.getTracks().forEach(track => track.stop());
+            if (this.video.srcObject === stream)
+                this.video.srcObject = null;
+        }, { once: true });
+        this.video.srcObject = stream;
         this.video.playsInline = true;
         pc.addTransceiver('audio', { direction: 'recvonly' });
         pc.addTransceiver('video', { direction: 'recvonly' });
-        pc.ontrack = e => { this.stream.addTrack(e.track); };
-        pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed' || pc.connectionState === 'closed')
-            this.status('disconnected'); };
-        this.channel = pc.createDataChannel('openspline');
-        this.channel.onopen = () => { if (!this.video.paused)
-            this.channel?.send(JSON.stringify({ type: 'ready' })); this.status('ready'); };
-        this.channel.onmessage = e => {
-            const event = JSON.parse(e.data);
-            this.epoch = event.epoch ?? this.epoch;
+        pc.ontrack = ({ track }) => {
+            if (signal.aborted)
+                track.stop();
+            else
+                stream.addTrack(track);
+        };
+        const disconnected = () => fail(new PlaybackError('WebRTC playback disconnected.', 'transient'));
+        pc.onconnectionstatechange = () => {
+            if (signal.aborted)
+                return;
+            clearTimeout(disconnectTimer);
+            if (pc.connectionState === 'failed' || pc.connectionState === 'closed')
+                disconnected();
+            if (pc.connectionState === 'disconnected')
+                disconnectTimer = setTimeout(disconnected, 2000);
+        };
+        const channel = this.channel = pc.createDataChannel('openspline');
+        channel.onclose = disconnected;
+        channel.onerror = disconnected;
+        channel.onopen = () => {
+            if (signal.aborted)
+                return;
+            connected();
+            channel.send(JSON.stringify({ type: 'ping' }));
+            heartbeat = setInterval(() => {
+                if (channel.readyState === 'open')
+                    channel.send(JSON.stringify({ type: 'ping' }));
+            }, 10000);
+            if (!this.video.paused)
+                this.markReady(channel);
+        };
+        channel.onmessage = ({ data }) => {
+            if (signal.aborted)
+                return;
+            const event = JSON.parse(data);
+            epoch = event.epoch ?? epoch;
             if (event.type === 'clock' && event.samples !== this.lastSamples) {
                 this.lastSamples = event.samples;
-                const timer = setTimeout(() => { this.timers.delete(timer); if (event.epoch === this.epoch && !this.video.paused && this.channel?.readyState === 'open')
-                    this.channel.send(JSON.stringify({ type: 'played', samples: event.samples, epoch: event.epoch })); }, this.playoutDelay);
-                this.timers.add(timer);
+                const timer = setTimeout(() => {
+                    acknowledgments.delete(timer);
+                    if (event.epoch === epoch && !this.video.paused && channel.readyState === 'open') {
+                        channel.send(JSON.stringify({ type: 'played', samples: event.samples, epoch }));
+                    }
+                }, playoutDelay);
+                acknowledgments.add(timer);
             }
             if (event.type === 'speaking')
                 this.status('speaking');
-            if (event.type === 'turn_end') {
-                this.dispatchEvent(new CustomEvent('turnend', { detail: event }));
-            }
+            if (event.type === 'turn_end')
+                this.emit('turnend', event);
             if (event.type === 'interrupted') {
-                for (const timer of this.timers)
-                    clearTimeout(timer);
-                this.timers.clear();
+                clearAcknowledgments();
                 this.lastSamples = -1;
-                this.status('ready');
-                // Silence the browser immediately while stale RTP packets drain.
-                const muted = this.video.muted;
+                if (muteTimer === undefined)
+                    mutedBeforeInterrupt = this.video.muted;
                 this.video.muted = true;
-                const timer = setTimeout(() => { this.video.muted = muted; this.timers.delete(timer); }, this.playoutDelay + 60);
-                this.timers.add(timer);
+                clearTimeout(muteTimer);
+                muteTimer = setTimeout(() => {
+                    this.video.muted = mutedBeforeInterrupt;
+                    muteTimer = undefined;
+                }, playoutDelay + 60);
+                if (this.readySent)
+                    this.status('ready');
             }
-            if (event.type === 'error') {
-                this.status('error');
-                this.dispatchEvent(new CustomEvent('error', { detail: event.message }));
-            }
-            this.dispatchEvent(new CustomEvent('event', { detail: event }));
+            if (event.type === 'error')
+                fail(new PlaybackError(event.message, 'terminal'));
+            if (!signal.aborted)
+                this.emit('event', event);
         };
-        try {
-            await pc.setLocalDescription(await pc.createOffer());
-            if (pc.iceGatheringState !== 'complete')
-                await new Promise((resolve, reject) => { const timer = setTimeout(() => reject(new Error('ICE gathering timed out')), 15000); pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') {
-                    clearTimeout(timer);
-                    resolve();
-                } }); });
-            if (this.aborted || generation !== this.generation) {
-                pc.close();
+        const offer = await pc.createOffer();
+        if (signal.aborted)
+            return;
+        await pc.setLocalDescription(offer);
+        await finishIceGathering(pc, signal);
+        if (signal.aborted)
+            return;
+        const response = await fetch(`${url}/offer`, {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify(pc.localDescription),
+            signal
+        });
+        if (!response.ok)
+            throw responseError(response.status);
+        const answer = await response.json();
+        if (signal.aborted)
+            return;
+        await pc.setRemoteDescription(answer);
+        if (signal.aborted)
+            return;
+        stats = setInterval(async () => {
+            if (pc.connectionState !== 'connected')
                 return;
-            }
-            const response = await fetch(`${this.session.url}/v1/sessions/${this.session.id}/offer`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.session.token}` }, body: JSON.stringify(pc.localDescription) });
-            if (!response.ok) {
-                const error = await response.json();
-                throw new Error(error.error?.message ?? 'Cannot connect to avatar');
-            }
-            if (this.aborted || generation !== this.generation) {
-                pc.close();
-                return;
-            }
-            await pc.setRemoteDescription(await response.json());
-            this.heartbeat = setInterval(() => { if (this.channel?.readyState === 'open')
-                this.channel.send(JSON.stringify({ type: 'ping' })); }, 15000);
-            this.statsTimer = setInterval(async () => { if (pc.connectionState !== 'connected')
-                return; const reports = await pc.getStats(); reports.forEach(report => { if (report.type === 'inbound-rtp' && report.kind === 'audio' && report.jitterBufferEmittedCount)
-                this.playoutDelay = Math.min(500, Math.max(60, 1000 * report.jitterBufferDelay / report.jitterBufferEmittedCount + 40)); }); }, 2000);
-            await this.play().catch(() => { this.dispatchEvent(new Event('autoplayblocked')); });
-        }
-        catch (error) {
-            this.close();
-            this.status('error');
-            throw error;
-        }
+            const reports = await pc.getStats().catch(() => undefined);
+            reports?.forEach(report => {
+                if (report.type === 'inbound-rtp' && report.kind === 'audio' && report.jitterBufferEmittedCount) {
+                    playoutDelay = Math.min(500, Math.max(60, 1000 * report.jitterBufferDelay / report.jitterBufferEmittedCount + 40));
+                }
+            });
+        }, 2000);
+        await this.play().catch(() => {
+            if (!signal.aborted)
+                this.dispatchEvent(new Event('autoplayblocked'));
+        });
     }
-    async play() { if (this.socketPlayback)
-        return this.socketPlayback.play(); await this.video.play(); this.lastSamples = -1; if (this.channel?.readyState === 'open')
-        this.channel.send(JSON.stringify({ type: 'ready' })); }
-    createRecordingStream() { if (!this.socketPlayback)
-        throw new Error('Recording requires WebSocket playback'); return this.socketPlayback.createRecordingStream(); }
-    close() { this.aborted = true; ++this.generation; this.socketPlayback?.close(); this.socketPlayback = undefined; for (const timer of this.timers)
-        clearTimeout(timer); this.timers.clear(); clearInterval(this.heartbeat); clearInterval(this.statsTimer); this.channel?.close(); this.pc?.close(); this.video.srcObject = null; this.status('disconnected'); }
+    markReady(channel) {
+        if (this.channel !== channel || channel.readyState !== 'open' || this.readySent)
+            return;
+        channel.send(JSON.stringify({ type: 'ready' }));
+        this.readySent = true;
+        this.status('ready');
+    }
+    async play() {
+        if (this.socketPlayback)
+            return this.socketPlayback.play();
+        const channel = this.channel;
+        if (!channel)
+            return;
+        await this.video.play();
+        if (this.channel !== channel)
+            return;
+        this.lastSamples = -1;
+        this.markReady(channel);
+    }
+    createRecordingStream() {
+        if (!this.socketPlayback)
+            throw new Error('Recording requires WebSocket playback');
+        return this.socketPlayback.createRecordingStream();
+    }
+    stopAttempt() {
+        const attempt = this.attempt;
+        this.attempt = undefined;
+        this.socketPlayback = undefined;
+        this.channel = undefined;
+        this.lastSamples = -1;
+        this.readySent = false;
+        attempt?.abort();
+    }
+    close() {
+        clearTimeout(this.retryTimer);
+        this.retryTimer = undefined;
+        this.stopAttempt();
+        this.status('disconnected');
+    }
+}
+function finishIceGathering(pc, signal) {
+    if (pc.iceGatheringState === 'complete' || signal.aborted)
+        return;
+    return new Promise(resolve => {
+        const finish = () => {
+            pc.removeEventListener('icegatheringstatechange', check);
+            signal.removeEventListener('abort', finish);
+            resolve();
+        };
+        const check = () => { if (pc.iceGatheringState === 'complete')
+            finish(); };
+        pc.addEventListener('icegatheringstatechange', check);
+        signal.addEventListener('abort', finish, { once: true });
+    });
 }

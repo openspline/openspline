@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 from openspline_server.config import Settings
 from openspline_server.media import AudioTrack, Segment, Timeline, VideoTrack
+from openspline_server.provider_errors import avatar_operation
 from openspline_server.session import IDLE_NOISE_AMPLITUDE, Session
 from openspline_server.socket_playback import SocketPlayback
 from PIL import Image
@@ -97,6 +98,34 @@ async def test_interrupt_discards_inflight_idle_and_keeps_motion_conditioning(tm
         assert s.epoch == 1
     finally:
         await s.close()
+
+
+async def test_viewer_disconnect_can_discard_a_demo_turn_without_ending_the_session(tmp_path):
+    session, worker = await make_session(tmp_path)
+    worker.hold = asyncio.Event()
+    turn = None
+    try:
+        session.viewer_ready.set()
+        pcm = np.full(240, 1000, dtype="<i2").tobytes()
+        await session.push(pcm, {"sample_rate": 24000})
+        turn = asyncio.create_task(avatar_operation(session.end_turn()))
+        await until(lambda: len(worker.calls) == 2)
+
+        await session.viewer_disconnected()
+        worker.hold.set()
+        assert await asyncio.wait_for(turn, 1) is None
+        assert not session.closed
+        assert session.timeline.submitted == 0
+
+        session.viewer_ready.set()
+        await session.push(pcm, {"sample_rate": 24000})
+        assert await asyncio.wait_for(session.end_turn(), 1) == (480, 1)
+    finally:
+        worker.hold.set()
+        if turn is not None:
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
+        await session.close()
 
 
 async def test_speech_is_next_after_an_inflight_idle_block(tmp_path):

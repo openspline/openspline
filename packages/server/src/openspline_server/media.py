@@ -118,14 +118,19 @@ class Timeline:
 class AudioTrack(MediaStreamTrack):
     kind = "audio"
 
-    def __init__(self, timeline):
+    def __init__(self, timeline, ready=None):
         super().__init__()
         self.timeline = timeline
+        self.ready = ready
         self.pts = 0
 
     async def recv(self):
         await self.timeline.pace(self.pts / 48000)
-        data = self.timeline.audio(960)
+        data = (
+            self.timeline.audio(960)
+            if self.ready is None or self.ready.is_set()
+            else np.zeros(960, dtype=np.int16)
+        )
         frame = av.AudioFrame.from_ndarray(data.reshape(1, -1), format="s16", layout="mono")
         frame.sample_rate = 48000
         frame.pts = self.pts
