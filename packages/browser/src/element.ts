@@ -1,4 +1,5 @@
-import {AvatarConnection,type RefreshViewer,type SessionDescriptor} from './index.js';
+import {AvatarConnection,type PlaybackErrorEvent,type RefreshViewer,type SessionDescriptor} from './index.js';
+import {playbackErrorEvent} from './playback-error.js';
 /** Explicit registration keeps imports safe in server rendering environments. */
 export function registerAvatarElement(name='openspline-avatar'){
   if(typeof window==='undefined'||customElements.get(name))return;
@@ -38,9 +39,9 @@ export function registerAvatarElement(name='openspline-avatar'){
         this.button.hidden=false;this.dispatchEvent(new Event('autoplayblocked'));
       });
       connection.addEventListener('error',e=>{
-        const detail=(e as CustomEvent).detail;
-        this.status.textContent=String(detail);
-        this.dispatchEvent(new CustomEvent('avatarerror',{detail}));
+        const {detail,code}=e as PlaybackErrorEvent;
+        this.status.textContent=detail;
+        this.dispatchEvent(playbackErrorEvent('avatarerror',detail,code));
       });
       await connection.connect().catch(()=>{});
     }
