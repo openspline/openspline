@@ -37,12 +37,17 @@ export function registerAvatarElement(name = 'openspline-avatar') {
         get session() { return this.descriptor; }
         connectedCallback() { if (this.descriptor)
             void this.start(); }
-        disconnectedCallback() { this.connection?.close(); }
+        disconnectedCallback() { this.connection?.close(); this.connection = undefined; }
         async start() {
-            this.connection?.close();
+            // Detach first, so the old connection's closing status is not reported for the new session.
+            const previous = this.connection;
+            this.connection = undefined;
+            previous?.close();
             this.button.hidden = true;
             const connection = this.connection = new AvatarConnection(this.descriptor, this.video, this.refreshViewer);
             connection.addEventListener('statechange', e => {
+                if (this.connection !== connection)
+                    return;
                 const state = e.detail;
                 if (state === 'reconnecting' || state === 'ready' || state === 'error' || state === 'disconnected')
                     this.button.hidden = true;
@@ -50,10 +55,14 @@ export function registerAvatarElement(name = 'openspline-avatar') {
                 this.dispatchEvent(new CustomEvent('statechange', { detail: state }));
             });
             connection.addEventListener('autoplayblocked', () => {
+                if (this.connection !== connection)
+                    return;
                 this.button.hidden = false;
                 this.dispatchEvent(new Event('autoplayblocked'));
             });
             connection.addEventListener('error', e => {
+                if (this.connection !== connection)
+                    return;
                 const { detail, code } = e;
                 this.status.textContent = detail;
                 this.dispatchEvent(playbackErrorEvent('avatarerror', detail, code));
