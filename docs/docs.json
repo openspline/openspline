@@ -23,7 +23,7 @@
       },
       {
         "group": "Reference",
-        "pages": ["reference/configuration", "reference/gpu-workers", "reference/http-api", "reference/development"]
+        "pages": ["reference/configuration", "reference/gpu-workers", "reference/http-api", "reference/development", "reference/benchmarks"]
       },
       {
         "group": "More",

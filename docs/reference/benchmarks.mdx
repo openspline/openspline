@@ -1,0 +1,54 @@
+---
+title: GPU and playback benchmarks
+description: Compare inference and browser playback using fixed inputs and JSON reports.
+---
+
+Run the engine and browser benchmarks separately. Reserve the selected GPU for OpenSpline and keep the checkout, model revisions, GPU assignment, and input files consistent. The examples use a portrait from the repository and a deterministic 180 Hz audio fixture. Both commands also accept the same mono 16 kHz PCM16 WAV with `--audio`. The JSON reports include the portrait and PCM hashes so you can verify that runs used identical inputs.
+
+## Measure inference
+
+In the installed GPU environment, stop any OpenSpline service using the selected GPU. Download both quality modes with `openspline models --quality all` if the models are missing. Run the following from the repository root with the installed models available at `models/avatar` and `models/audio`, or set `OPENSPLINE_MODEL_DIR` and `OPENSPLINE_AUDIO_MODEL_DIR` to your installed paths.
+
+```bash
+openspline benchmark --portrait docs/videos/livekit/meera.jpg --quality low \
+  --devices 0 --warmup-blocks 3 --blocks 30 --output engine-low.json
+openspline benchmark --portrait docs/videos/livekit/meera.jpg --quality high \
+  --devices 0 --warmup-blocks 3 --blocks 30 --output engine-high.json
+```
+
+The first block is timed before warmup. `time_to_first_frame_seconds` measures the time from submitting the first inference block until its decoded frames are available to the caller. The worker produces a block at a time. The report also gives worker load and portrait preparation separately, steady-state p50 and p95 latency, generated FPS, and real-time factor. A real-time factor above 1 means each second of computation generates more than a second of media.
+
+GPU reports include per-rank peak memory allocated and reserved by PyTorch, along with sampled device-wide VRAM and mean GPU utilization during steady-state inference. Device-wide VRAM includes other processes. Unsupported telemetry fields appear as `null` or are described by an error in the telemetry section. Each report records precision, Torch and CUDA versions, and model revisions when the model download manifest is available. [NVIDIA SMI reference](https://docs.nvidia.com/deploy/nvidia-smi/)
+
+Use the same warmup and block count when comparing GPUs or code revisions. For a duration-based run, use `--seconds` in place of `--blocks`. `--paced` spaces requests to match the audio block length. Low uses one GPU. For High on multiple GPUs, use a fixed assignment such as `--devices 0 1` and keep the assignment consistent for comparisons.
+
+## Measure browser playback
+
+Start a self-hosted server with one worker for the quality and devices you want to measure. For example, save the following in a separate YAML file and pass its path to `openspline serve --config`. Restart with `quality: high` before measuring High.
+
+```yaml
+workers:
+  - { id: benchmark, quality: low, devices: [0] }
+```
+
+Run from the source checkout in an environment with both OpenSpline packages installed. Unset `OPENSPLINE_API_KEY` and install the optional browser runner. [Playwright Python installation](https://playwright.dev/python/docs/library)
+
+```bash
+uv pip install playwright
+uv run --no-sync python -m playwright install chromium
+uv run --no-sync python scripts/benchmark-playback.py \
+  --url http://127.0.0.1:7860 --portrait docs/videos/livekit/meera.jpg \
+  --quality low --turns 3 --turn-seconds 6 --interruptions 3 \
+  --output playback-low.json
+```
+
+Repeat for High with `--quality high --output playback-high.json`. Keep the Chromium version fixed across comparisons. The script uses the shipped WebSocket player and records time from starting the audio feed to receiving the first generated media packet, underruns reported by the player across the complete turns, and the latency from each interruption request until the player processes the corresponding interruption and clears buffered media. These are browser and network timings. They exclude display and speaker hardware latency.
+
+## Initial comparison
+
+The existing short A100 runs provide historical reference points. The two modes ran under different load conditions. The new benchmark has yet to be run on NVIDIA hardware in this change. [Existing A100 results](https://github.com/openspline/openspline/blob/792bb88/README.md#L309)
+
+| GPU | Quality | Generation FPS | Workload |
+| --- | --- | ---: | --- |
+| NVIDIA A100 | Low | About 64 | Historical short engine run |
+| NVIDIA A100 | High | About 8 | Historical short engine run |

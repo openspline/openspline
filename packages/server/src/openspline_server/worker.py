@@ -49,6 +49,7 @@ class GPUEngine:
             import torch
         with WarmupSpan("cuda_validate"):
             dtype = validate_cuda(int(os.environ.get("LOCAL_RANK", "0")))
+        self.precision = str(dtype)
         if world_size > 1:
             with WarmupSpan("distributed_validate"):
                 validate_distributed()
@@ -164,6 +165,23 @@ def _rank_main(rank, world_size, settings, conn, port):
 
                     result["gpu_memory_bytes"] = torch.cuda.memory_reserved()
                     result["gpu_peak_allocated_bytes"] = torch.cuda.max_memory_allocated()
+            elif op == "benchmark_devices":
+                import torch
+
+                device = {
+                    "rank": rank,
+                    "name": torch.cuda.get_device_name(),
+                    "torch_version": str(torch.__version__),
+                    "cuda_version": torch.version.cuda,
+                    "precision": engine.precision,
+                    "peak_allocated_bytes": torch.cuda.max_memory_allocated(),
+                    "peak_reserved_bytes": torch.cuda.max_memory_reserved(),
+                }
+                if dist:
+                    result = [None] * world_size
+                    dist.all_gather_object(result, device)
+                else:
+                    result = [device]
             elif op == "reset":
                 if hasattr(engine, "pipeline"):
                     for name in (
