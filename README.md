@@ -279,6 +279,17 @@ For a saved Cloud avatar, use `client.avatar({ avatarId: "YOUR_AVATAR_ID" })`. Y
 
 ## GPU workers
 
+### GPU benchmark results
+
+Measured with [SoulX-FlashHead-1.3B at revision `59119b6`](https://huggingface.co/Soul-AILab/SoulX-FlashHead-1_3B/commit/59119b6c681230c3eeee157e224ae1941746711e). Each Modal run used one GPU, one session, 512 × 512 output, BF16 on CUDA 12.8, and compilation disabled. Both runs used the `meera.jpg` portrait and a 180 Hz test tone, with 3 warmup blocks and 30 measured blocks.
+
+| Mode | GPU | Generation FPS | Real-time factor | p95 inference per block |
+| --- | --- | ---: | ---: | ---: |
+| Lite (`low`) | NVIDIA L40S | 98.64 | 3.95× | 246 ms |
+| Pro (`high`) | NVIDIA B200 | 34.03 | 1.36× | 828 ms |
+
+These timings cover engine inference and exclude browser playback. See the [benchmark instructions](docs/reference/benchmarks.mdx) to reproduce the runs.
+
 ### Configure multiple workers
 
 Edit `~/.local/share/openspline/workers.yaml` ([example](workers.yaml)). Each worker loads weights once and serves one session at a time; device assignments cannot overlap.
