@@ -5,10 +5,9 @@ import json
 import os
 import shutil
 import subprocess
-import time
 from pathlib import Path
 
-from .config import Settings, WorkerConfig
+from .config import Settings
 
 MODEL_REPO = "Soul-AILab/SoulX-FlashHead-1_3B"
 AUDIO_REPO = "facebook/wav2vec2-base-960h"
@@ -89,61 +88,6 @@ def doctor(args):
     print(json.dumps(result, indent=2))
 
 
-async def benchmark(args):
-    import numpy as np
-
-    from .worker import Worker
-
-    settings = Settings(
-        workers=[WorkerConfig("benchmark", args.quality, tuple(args.devices))], backend=args.backend
-    )
-    worker = Worker(settings.workers[0], settings)
-    started = time.perf_counter()
-    await worker.start()
-    load = time.perf_counter() - started
-    if not worker.ready:
-        raise RuntimeError(worker.error)
-    try:
-        prep = time.perf_counter()
-        await worker.call("prepare", str(Path(args.portrait).resolve()), 0)
-        prep = time.perf_counter() - prep
-        history = np.zeros(worker.info["cache_samples"], dtype=np.float32)
-        samples = worker.info["chunk_samples"]
-        dur = samples / 16000
-        durations = []
-        deadline = time.monotonic() + args.seconds
-        while time.monotonic() < deadline or not durations:
-            # Continuous voiced fixture, rather than claiming a speech quality evaluation.
-            tone = (0.1 * np.sin(2 * np.pi * 180 * np.arange(samples) / 16000)).astype(np.float32)
-            history = np.concatenate([history, tone])[-len(history) :]
-            frames, elapsed = await worker.call("infer", history)
-            durations.append(elapsed)
-            if args.paced:
-                await asyncio.sleep(max(0, dur - elapsed))
-        report = {
-            "backend": args.backend,
-            "quality": args.quality,
-            "worker_count": 1,
-            "active_sessions_per_worker": 1,
-            "load_seconds": load,
-            "prepare_seconds": prep,
-            "block_audio_seconds": dur,
-            "blocks": len(durations),
-            "first_block_seconds": durations[0],
-            "inference_p50_seconds": float(np.median(durations)),
-            "inference_p95_seconds": float(np.percentile(durations, 95)),
-            "generated_fps": len(frames) / float(np.mean(durations)),
-            "realtime_factor": dur / float(np.mean(durations)),
-            "scope": "engine only; excludes transport and browser playback",
-        }
-        report.update({k: v for k, v in worker.info.items() if k.startswith("gpu_")})
-        if args.output:
-            Path(args.output).write_text(json.dumps(report, indent=2) + "\n")
-        print(json.dumps(report, indent=2))
-    finally:
-        await worker.stop()
-
-
 def main():
     parser = argparse.ArgumentParser(prog="openspline")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -161,9 +105,13 @@ def main():
     check.add_argument("--config")
     bench = sub.add_parser("benchmark")
     bench.add_argument("--portrait", required=True)
+    bench.add_argument("--audio", help="Mono 16 kHz PCM16 WAV file (default: deterministic tone)")
     bench.add_argument("--quality", choices=["low", "high"], default="low")
     bench.add_argument("--devices", nargs="+", type=int, default=[0])
-    bench.add_argument("--seconds", type=float, default=60)
+    limits = bench.add_mutually_exclusive_group()
+    limits.add_argument("--seconds", type=float, default=60)
+    limits.add_argument("--blocks", type=int, help="Measure a fixed number of inference blocks")
+    bench.add_argument("--warmup-blocks", type=int, default=0)
     bench.add_argument("--paced", action="store_true")
     bench.add_argument("--output")
     bench.add_argument("--backend", choices=["gpu", "test"], default="gpu")
@@ -173,7 +121,12 @@ def main():
     elif args.command == "doctor":
         doctor(args)
     elif args.command == "benchmark":
-        asyncio.run(benchmark(args))
+        from .benchmark import benchmark
+
+        try:
+            asyncio.run(benchmark(args))
+        except ValueError as exc:
+            bench.error(str(exc))
     else:
         from .warmup import WarmupSpan
 
