@@ -5,6 +5,7 @@ export function registerAvatarElement(name='openspline-avatar'){
   if(typeof window==='undefined'||customElements.get(name))return;
   class AvatarElement extends HTMLElement{
     private connection?:AvatarConnection;private descriptor?:SessionDescriptor;
+    private connectionListeners?:AbortController;
     refreshViewer?:RefreshViewer;
     private video:HTMLVideoElement;private status:HTMLElement;private button:HTMLButtonElement;
     constructor(){super();const shadow=this.attachShadow({mode:'open'});shadow.innerHTML=`<style>
@@ -21,29 +22,43 @@ export function registerAvatarElement(name='openspline-avatar'){
         });
       };
     }
-    set session(value:SessionDescriptor){this.descriptor=value;if(this.isConnected)void this.start();}
+    set session(value:SessionDescriptor){this.descriptor=value;if(this.isConnected)this.start();}
     get session(){return this.descriptor!;}
-    connectedCallback(){if(this.descriptor)void this.start();}
-    disconnectedCallback(){this.connection?.close();}
-    private async start(){
-      this.connection?.close();
+    connectedCallback(){if(this.descriptor)this.start();}
+    disconnectedCallback(){
+      this.closeConnection();
       this.button.hidden=true;
+      this.status.textContent='Ready to connect';
+    }
+    private closeConnection(){
+      const connection=this.connection;
+      this.connection=undefined;
+      this.connectionListeners?.abort();
+      this.connectionListeners=undefined;
+      connection?.close();
+    }
+    private start(){
+      this.closeConnection();
+      this.button.hidden=true;
+      this.status.textContent='connecting';
       const connection=this.connection=new AvatarConnection(this.descriptor!,this.video,this.refreshViewer);
+      const listeners=this.connectionListeners=new AbortController();
+      const options={signal:listeners.signal};
       connection.addEventListener('statechange',e=>{
         const state=(e as CustomEvent).detail;
         if(state==='reconnecting'||state==='ready'||state==='error'||state==='disconnected')this.button.hidden=true;
         this.status.textContent=state;
         this.dispatchEvent(new CustomEvent('statechange',{detail:state}));
-      });
+      },options);
       connection.addEventListener('autoplayblocked',()=>{
         this.button.hidden=false;this.dispatchEvent(new Event('autoplayblocked'));
-      });
+      },options);
       connection.addEventListener('error',e=>{
         const {detail,code}=e as PlaybackErrorEvent;
         this.status.textContent=detail;
         this.dispatchEvent(playbackErrorEvent('avatarerror',detail,code));
-      });
-      await connection.connect().catch(()=>{});
+      },options);
+      void connection.connect().catch(()=>{});
     }
   }
   customElements.define(name,AvatarElement);
