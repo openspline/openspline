@@ -1,3 +1,4 @@
+import math
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -40,6 +41,16 @@ class Settings:
     def __post_init__(self):
         if self.backend not in {"gpu", "test"}:
             raise ValueError("Unknown backend")
+        for name in (
+            "session_ttl",
+            "idle_timeout",
+            "token_ttl",
+            "startup_timeout",
+            "inference_timeout",
+        ):
+            value = getattr(self, name)
+            if type(value) is bool or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be a finite positive number")
         occupied, ids = set(), set()
         if not self.workers:
             raise ValueError("At least one worker is required")
