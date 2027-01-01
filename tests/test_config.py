@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from openspline import Openspline, OpensplineConfig
+from openspline_server.config import Settings
 
 
 def test_config_precedence_and_session_override(monkeypatch):
@@ -79,3 +80,12 @@ def test_schema_validates_client_and_worker_examples():
     assert not Draft202012Validator(schema).is_valid({"quality": "pro"})
     server = Draft202012Validator({**schema, "$ref": "#/$defs/server"})
     assert not server.is_valid({"demo_high_devices": [0, 0]})
+
+
+@pytest.mark.parametrize(
+    "field", ["session_ttl", "idle_timeout", "token_ttl", "startup_timeout", "inference_timeout"]
+)
+@pytest.mark.parametrize("value", [0, -1, float("inf"), float("nan"), True, "120"])
+def test_server_timeouts_must_be_finite_positive_numbers(field, value):
+    with pytest.raises(ValueError, match=field):
+        Settings(**{field: value})
