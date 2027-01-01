@@ -1,4 +1,5 @@
 import { AvatarConnection } from './index.js';
+import { playbackErrorEvent } from './playback-error.js';
 /** Explicit registration keeps imports safe in server rendering environments. */
 export function registerAvatarElement(name = 'openspline-avatar') {
     if (typeof window === 'undefined' || customElements.get(name))
@@ -53,9 +54,9 @@ export function registerAvatarElement(name = 'openspline-avatar') {
                 this.dispatchEvent(new Event('autoplayblocked'));
             });
             connection.addEventListener('error', e => {
-                const detail = e.detail;
-                this.status.textContent = String(detail);
-                this.dispatchEvent(new CustomEvent('avatarerror', { detail }));
+                const { detail, code } = e;
+                this.status.textContent = detail;
+                this.dispatchEvent(playbackErrorEvent('avatarerror', detail, code));
             });
             await connection.connect().catch(() => { });
         }

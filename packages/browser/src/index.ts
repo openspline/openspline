@@ -1,5 +1,8 @@
-import {PlaybackError, responseError} from './playback-error.js';
+import {PlaybackError, playbackErrorEvent, responseError} from './playback-error.js';
 import {SocketPlayback} from './socket.js';
+
+export {PlaybackError};
+export type {PlaybackErrorCode, PlaybackErrorEvent} from './playback-error.js';
 
 export interface SessionDescriptor {
   id: string;
@@ -84,7 +87,7 @@ export class AvatarConnection extends EventTarget {
         } catch (error) {
           if (error && typeof error === 'object' && 'status' in error && typeof error.status === 'number') {
             const failure = responseError(error.status);
-            throw failure.kind === 'credentials' ? new PlaybackError(failure.message, 'terminal') : failure;
+            throw failure.kind === 'credentials' ? new PlaybackError(failure.message, 'terminal', 'credentials') : failure;
           }
           throw new PlaybackError('Temporarily unable to refresh viewer access.', 'transient');
         }
@@ -92,7 +95,7 @@ export class AvatarConnection extends EventTarget {
         const {token, expires_at: expiry} = credentials ?? {};
         if (typeof token !== 'string' || !token.trim() ||
             (expiry !== undefined && (!Number.isFinite(expiry) || expiry <= Date.now() / 1000))) {
-          throw new PlaybackError('The refreshed viewer credentials are invalid. Request a new viewer link.', 'terminal');
+          throw new PlaybackError('The refreshed viewer credentials are invalid. Request a new viewer link.', 'terminal', 'credentials');
         }
         this.credentials = {token, expires_at: expiry};
         this.needsRefresh = false;
@@ -142,7 +145,7 @@ export class AvatarConnection extends EventTarget {
         ? 'Could not reconnect to avatar playback. Check your connection and reopen the viewer or start a new session.'
         : error.message;
       this.status('error');
-      if (this.state === 'error') this.emit('error', message);
+      if (this.state === 'error') this.dispatchEvent(playbackErrorEvent('error', message, error.code));
     }
   }
 

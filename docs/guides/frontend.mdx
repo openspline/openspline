@@ -44,6 +44,58 @@ The players retry temporary network failures against the same avatar session wit
 
 To renew expired viewer credentials, provide a `refreshViewer(session, signal)` function that returns `{ token, expires_at }` for that session. Set the property on the custom element before assigning `session`, pass it as a prop to `Avatar`, or pass it as the second argument to `useAvatar`. If you construct an `AvatarConnection` directly, pass it as the third constructor argument.
 
-The callback can request a new viewer descriptor from your application backend. The backend can call `POST /v1/sessions/{id}/viewer` with the publisher token after checking the user's access. Keep that token on the backend. An expired token without a refresh callback requires a new viewer link. A closed session requires a new session.
+The callback can request a new viewer descriptor from your application backend:
+
+```js
+async function refreshViewer(session, signal) {
+  const response = await fetch(`/api/avatar/${session.id}/viewer`, { method: "POST", signal });
+  if (!response.ok) throw Object.assign(new Error("Viewer refresh failed"), { status: response.status });
+  return response.json();
+}
+```
+
+On the backend, keep the `avatar` object while the session is active. After checking the user's access, call its `viewer()` method and return the descriptor. This Express route assumes that your app stores the objects in a map and has its own `canWatch()` check:
+
+```js
+app.post("/api/avatar/:id/viewer", async (request, response) => {
+  const avatar = avatars.get(request.params.id);
+  if (!avatar) return response.sendStatus(404);
+  if (!(await canWatch(request, avatar.id))) return response.sendStatus(403);
+  response.json(await avatar.viewer());
+});
+```
+
+The Python SDK has the same method: `await avatar.viewer()`. Without an SDK, call `POST /v1/sessions/{id}/viewer` with the publisher token. The descriptor contains only viewer credentials. Keep the publisher token and your API key on the backend. Each call replaces the previous viewer token.
+
+An expired token without a refresh callback requires a new viewer link. A closed session requires a new session.
 
 If the refresh request fails with an HTTP response, reject with an error whose `status` is the numeric HTTP status. Playback retries network errors and temporary HTTP failures within the same backoff budget. Access denial, a closed session, and invalid returned credentials stop recovery and show an error.
+
+## Handle playback errors
+
+When playback stops for good, the players report a message to display and a code to act on. Both transports use the same codes:
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `credentials` | The viewer credentials are invalid or expired, or could not be renewed. | Get a new viewer descriptor with `viewer()`. |
+| `session_ended` | The avatar session is closed or unknown. | Start a new session. |
+| `connection` | The network or the server failed, and the retries did not help. | Check the connection, then connect again. |
+| `playback` | Playback was refused or failed for another reason. | Show the message. |
+
+The custom element emits `avatarerror`. Its `detail` is the message:
+
+```js
+const player = document.querySelector("openspline-avatar");
+player.addEventListener("avatarerror", (event) => {
+  if (event.code === "credentials") showSignInAgain();
+  else console.error(event.code, event.detail);
+});
+```
+
+In React, use the `onError` prop, or `error` and `errorCode` from `useAvatar()`:
+
+```tsx
+<Avatar session={session} onError={(message, code) => report(code, message)} />
+```
+
+An `AvatarConnection` emits the same event as `error`. If the first connection fails for good, `connect()` also rejects with a `PlaybackError` that has the same `code`.
