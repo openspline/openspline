@@ -82,6 +82,8 @@ class AvatarSession:
         self.callbacks = []
         self.epoch = 0
         self.viewer_ready = asyncio.Event()
+        self._publisher_ended = asyncio.Event()
+        self._publisher_failure: str | None = None
         self.reader = None
         self.heartbeat = None
         self._dirty = False
@@ -175,13 +177,24 @@ class AvatarSession:
         self.callbacks.append(callback)
         return lambda: self.callbacks.remove(callback)
 
+    def _end_publisher(self, message):
+        if self._publisher_ended.is_set():
+            return
+        self._publisher_failure = message
+        self.viewer_ready.clear()
+        self._publisher_ended.set()
+        if self.heartbeat:
+            self.heartbeat.cancel()
+
     async def _receive(self):
         failure = ConnectionError("Session connection closed", "connection")
         try:
             async for raw in self.ws:
                 event = json.loads(raw)
                 self.epoch = max(self.epoch, event.get("epoch", self.epoch))
-                if event.get("type") == "viewer_ready" or event.get("viewer_ready"):
+                if not self._publisher_ended.is_set() and (
+                    event.get("type") == "viewer_ready" or event.get("viewer_ready")
+                ):
                     self.viewer_ready.set()
                 if event.get("type") == "viewer_disconnected":
                     self.viewer_ready.clear()
@@ -195,6 +208,8 @@ class AvatarSession:
                         future.set_exception(error)
                     elif not id:
                         failure = error
+                        if event.get("fatal") or error.code in {"connection", "inference"}:
+                            self._end_publisher(str(error))
                         for f in self.pending.values():
                             if not f.done():
                                 f.set_exception(error)
@@ -210,8 +225,9 @@ class AvatarSession:
 
                         logging.getLogger(__name__).exception("Session event callback failed")
         except Exception as exc:
-            failure = ConnectionError(str(exc), "connection")
+            failure = ConnectionError(str(exc) or "Session connection failed", "connection")
         finally:
+            self._end_publisher(str(failure))
             for future in self.pending.values():
                 if not future.done():
                     future.set_exception(failure)
@@ -238,10 +254,28 @@ class AvatarSession:
             self.pending.pop(id, None)
 
     async def wait_for_viewer(self, timeout=None):
-        await asyncio.wait_for(
-            self.viewer_ready.wait(),
-            self.client.config.viewer_timeout if timeout is None else timeout,
+        if self._publisher_ended.is_set():
+            raise ConnectionError(self._publisher_failure, "connection")
+        if self.viewer_ready.is_set():
+            return
+        tasks = (
+            asyncio.create_task(self.viewer_ready.wait()),
+            asyncio.create_task(self._publisher_ended.wait()),
         )
+        try:
+            done, _ = await asyncio.wait(
+                tasks,
+                timeout=self.client.config.viewer_timeout if timeout is None else timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if self._publisher_ended.is_set():
+                raise ConnectionError(self._publisher_failure, "connection")
+            if not done:
+                raise asyncio.TimeoutError()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def send_audio(self, data, *, sample_rate=24000, channels=1, encoding="pcm_s16le"):
         if self.client.config.api_key:
@@ -339,10 +373,9 @@ class AvatarSession:
         if self._closed:
             return
         self._closed = True
+        self._end_publisher("Session closed")
         if self._media:
             await self._media.close()
-        if self.heartbeat:
-            self.heartbeat.cancel()
         # Explicit delete is idempotent and releases the worker even if WebSocket setup failed.
         if self.id and self.http:
             with contextlib.suppress(Exception):
