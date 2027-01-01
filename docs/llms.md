@@ -139,6 +139,8 @@ await avatar.interrupt()  # when the user interrupts
 
 `send_audio()` defaults to mono PCM16. Use `encoding="pcm_f32le"` for Float32 or `encoding="mp3"` for MP3 chunks. `stream()` ends the turn and waits for playback. Call `await avatar.wait_for_viewer()` if your agent should wait until someone opens the player.
 
+Idle video starts on its own after the viewer is ready. See [Idle animation](/guides/idle).
+
 [Runnable Python example](https://github.com/openspline/openspline/blob/main/examples/python/universal.py) · [Configuration](/reference/configuration) · [Backgrounds](/guides/backgrounds)
 
 ## Node SDK
@@ -241,6 +243,32 @@ const avatar = await new Openspline().avatar("portrait.png", {
 Python accepts a file path or bytes; Node accepts a file path or `Uint8Array`. The HTTP API accepts a `background` file in `POST /v1/sessions`. Limits: 25 MiB, 16 megapixels, and video up to 60 seconds at 120 fps. Backgrounds are fixed for each session.
 
 LiveKit, Pipecat, and TEN accept `background` on their avatar session or processor. Other adapters use the background already set on their shared session. Viewers receive composited video automatically.
+
+## Idle animation
+
+Source: `guides/idle.mdx`
+
+There is no SDK call that starts idle animation. The server generates it for an open session.
+
+Create a session as usual, then open the viewer. Idle generation starts after the viewer is ready. For WebRTC, that happens when the player sends `ready`. For WebSocket playback, the same `ready` message starts it. A native LiveKit session marks the viewer ready when that transport starts.
+
+```python
+from openspline import Openspline
+
+async with Openspline().avatar("portrait.jpg", quality="low") as avatar:
+    print(avatar.viewer_url)
+    await avatar.wait_for_viewer()
+```
+
+While the viewer is ready, the speech queue is empty, and no partial speech block is waiting, the session runs the same inference used for speech. The new conditioning is a short block of noise between `-0.00001` and `0.00001`. Playback stays silent. The generated frames are shown in order. The server keeps one idle block ready and waits for the viewer to consume it before generating another.
+
+Speech is generated before more idle video. A partial speech block is not filled with idle silence. After the speech finishes, idle generation continues from the same model history.
+
+If the next idle block is late, the last generated frame stays on screen. The portrait is not restored, and earlier frames are not replayed or reversed. An interrupt drops idle frames from the previous turn and keeps the frame that is currently shown.
+
+`GET /metrics` reports `openspline_idle_blocks` for each session. `GET /v1/sessions/{id}` includes the same count in `metrics.idle_blocks`.
+
+The development backend `--backend test` returns the prepared portrait for every inference, so it does not produce idle motion. Use a GPU worker to see the generated idle frames.
 
 ## Choose a connector
 
